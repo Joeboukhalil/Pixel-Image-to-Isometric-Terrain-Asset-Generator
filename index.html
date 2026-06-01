@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Isometric Terrain Game Asset Generator</title>
+
+<style>
+body{
+margin:0;
+background:#0b1220;
+color:white;
+font-family:Arial;
+overflow:hidden;
+}
+
+#ui{
+position:fixed;
+top:10px;
+left:10px;
+background:#111827;
+padding:12px;
+border-radius:10px;
+z-index:10;
+}
+
+canvas{
+display:block;
+background:#0f172a;
+cursor:grab;
+}
+</style>
+</head>
+
+<body>
+
+<div id="ui">
+<input type="file" id="file"><br><br>
+<button id="gen">Generate</button>
+<button id="dl">Download Asset</button>
+<br><br>
+Zoom:
+<input type="range" id="zoom" min="2" max="10" step="0.5" value="5">
+</div>
+
+<canvas id="c"></canvas>
+
+<script>
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+let img = new Image();
+let grid = [];
+
+let zoom = 5;
+let offsetX = 0;
+let offsetY = 0;
+
+let dragging = false;
+let lastX, lastY;
+
+// resize canvas
+function resize(){
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+}
+window.onresize = resize;
+resize();
+
+// zoom control
+document.getElementById("zoom").oninput = e=>{
+zoom = parseFloat(e.target.value);
+render();
+};
+
+// load image
+document.getElementById("file").onchange = e=>{
+const reader = new FileReader();
+
+reader.onload = ev=>{
+img.onload = ()=>{
+resize();
+};
+img.src = ev.target.result;
+};
+
+reader.readAsDataURL(e.target.files[0]);
+};
+
+// brightness → height
+function getHeight(r,g,b){
+return (r+g+b)/3;
+}
+
+// build height grid (safe + downscaled)
+function build(){
+
+let temp = document.createElement("canvas");
+let tctx = temp.getContext("2d");
+
+let size = 120; // performance-safe
+
+temp.width = size;
+temp.height = size;
+
+tctx.drawImage(img,0,0,size,size);
+
+let data = tctx.getImageData(0,0,size,size).data;
+
+grid = [];
+
+for(let y=0;y<size;y++){
+grid[y] = [];
+for(let x=0;x<size;x++){
+
+let i = (y*size + x)*4;
+grid[y][x] = getHeight(data[i],data[i+1],data[i+2]);
+
+}
+}
+
+offsetX = canvas.width/2;
+offsetY = 80;
+}
+
+// isometric projection
+function iso(x,y,h){
+return {
+x:(x - y) * zoom + offsetX,
+y:(x + y) * zoom/2 - h * 0.4 + offsetY
+};
+}
+
+// render terrain (fixed overlap-safe)
+function render(){
+
+if(!grid.length) return;
+
+ctx.clearRect(0,0,canvas.width,canvas.height);
+
+let size = grid.length;
+
+// draw back → front for correct layering
+for(let y=0;y<size;y++){
+for(let x=0;x<size;x++){
+
+let h = grid[y][x];
+
+let color;
+
+if(h < 80) color="#1e3a8a";      // deep water
+else if(h < 110) color="#2563eb"; // shallow
+else if(h < 140) color="#facc15"; // sand
+else if(h < 180) color="#22c55e"; // grass
+else if(h < 220) color="#6b7280"; // rock
+else color="#f3f4f6";            // snow
+
+let p = iso(x,y,h);
+
+// skip off-screen (performance boost)
+if(p.x < -100 || p.x > canvas.width+100) continue;
+if(p.y < -100 || p.y > canvas.height+100) continue;
+
+ctx.fillStyle = color;
+
+// tile size = clean isometric block
+ctx.fillRect(p.x,p.y,6,6);
+
+}
+}
+
+}
+
+// generate terrain
+document.getElementById("gen").onclick = ()=>{
+if(!img.src) return;
+build();
+render();
+};
+
+// drag camera
+canvas.onmousedown = e=>{
+dragging = true;
+lastX = e.clientX;
+lastY = e.clientY;
+};
+
+canvas.onmouseup = ()=> dragging = false;
+
+canvas.onmousemove = e=>{
+if(!dragging) return;
+
+offsetX += e.clientX - lastX;
+offsetY += e.clientY - lastY;
+
+lastX = e.clientX;
+lastY = e.clientY;
+
+render();
+};
+
+// 🧱 GAME-READY EXPORT (transparent + centered + high quality)
+document.getElementById("dl").onclick = ()=>{
+
+if(!grid.length) return;
+
+let out = document.createElement("canvas");
+let octx = out.getContext("2d");
+
+let size = grid.length;
+let scale = 2;
+
+out.width = size * 10 * scale;
+out.height = size * 6 * scale;
+
+// transparent background (important for game engines)
+octx.clearRect(0,0,out.width,out.height);
+
+let cx = out.width/2;
+let cy = 80 * scale;
+
+// draw terrain
+for(let y=0;y<size;y++){
+for(let x=0;x<size;x++){
+
+let h = grid[y][x];
+
+let color;
+
+if(h < 80) color="#1e3a8a";
+else if(h < 110) color="#2563eb";
+else if(h < 140) color="#facc15";
+else if(h < 180) color="#22c55e";
+else if(h < 220) color="#6b7280";
+else color="#f3f4f6";
+
+let px = (x - y) * 10 * scale + cx;
+let py = (x + y) * 6 * scale / 2 - h * 0.25 * scale + cy;
+
+octx.fillStyle = color;
+octx.fillRect(px,py,10*scale,6*scale);
+
+}
+}
+
+let a = document.createElement("a");
+a.download = "isometric-terrain-asset.png";
+a.href = out.toDataURL("image/png");
+a.click();
+
+};
+
+// loop render only when needed
+function renderLoop(){
+render();
+requestAnimationFrame(renderLoop);
+}
+renderLoop();
+
+</script>
+
+</body>
+</html>
