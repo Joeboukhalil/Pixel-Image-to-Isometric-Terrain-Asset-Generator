@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Isometric Terrain Game Asset Generator</title>
+
+<style>
+body{
+margin:0;
+background:#0b1220;
+color:white;
+font-family:Arial;
+overflow:hidden;
+}
+
+#ui{
+position:fixed;
+top:10px;
+left:10px;
+background:#111827;
+padding:12px;
+border-radius:10px;
+z-index:10;
+width:230px;
+max-height: 90vh;
+overflow-y: auto;
+}
+
+canvas{
+display:block;
+background:#0f172a;
+cursor:grab;
+}
+
+small{
+color:#9ca3af;
+display:block;
+margin-top:8px;
+}
+
+.color-btn {
+width: 30px;
+height: 30px;
+border-radius: 4px;
+border: 2px solid #374151;
+cursor: pointer;
+display: inline-block;
+margin: 4px 2px;
+}
+
+.color-btn.active {
+border-color: #3b82f6;
+box-shadow: 0 0 5px #3b82f6;
+}
+
+#customHex {
+width: 80px;
+background: #1f2937;
+border: 1px solid #4b5563;
+color: white;
+padding: 4px;
+border-radius: 4px;
+text-align: center;
+}
+</style>
+</head>
+
+<body>
+
+<div id="ui">
+<input type="file" id="file"><br><br>
+
+<label style="font-weight:bold; font-size:14px;">Select Background to Remove:</label>
+<div id="colorPresets">
+<div class="color-btn active" style="background:#000000;" data-r="0" data-g="0" data-b="0" title="Black"></div>
+<div class="color-btn" style="background:#ffffff;" data-r="255" data-g="255" data-b="255" title="White"></div>
+<div class="color-btn" style="background:#00ff00;" data-r="0" data-g="255" data-b="0" title="Green"></div>
+<div class="color-btn" style="background:#0000ff;" data-r="0" data-g="0" data-b="255" title="Blue"></div>
+</div>
+
+<div style="margin-top:5px; font-size:13px;">
+Or Custom Hex: 
+<input type="text" id="customHex" value="#000000" maxlength="7">
+</div>
+<hr style="border-color:#374151; margin:12px 0;">
+
+<button id="gen" style="width:100%; margin-bottom:5px;">Generate</button>
+<button id="dl" style="width:100%; margin-bottom:5px;">Download Asset</button>
+<button onclick="location.href='index.html'" style="width:100%;">Index</button>
+
+<br><br>
+
+Zoom:
+<input type="range" id="zoom" min="2" max="10" step="0.5" value="5">
+
+<small>PNG Export: Transparent Background</small>
+</div>
+
+<canvas id="c"></canvas>
+
+<script>
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+let img = new Image();
+let grid = [];
+
+let zoom = 5;
+let offsetX = 0;
+let offsetY = 0;
+
+let dragging = false;
+let lastX, lastY;
+
+// Global target background color to filter out (Defaults to Black)
+let targetR = 0;
+let targetG = 0;
+let targetB = 0;
+const tolerance = 25; // Handles subtle image compression artifacts seamlessly
+
+function resize(){
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+}
+window.onresize = resize;
+resize();
+
+document.getElementById("zoom").oninput = e=>{
+zoom = parseFloat(e.target.value);
+render();
+};
+
+document.getElementById("file").onchange = e=>{
+const reader = new FileReader();
+
+reader.onload = ev=>{
+img.onload = ()=>{
+resize();
+};
+img.src = ev.target.result;
+};
+
+reader.readAsDataURL(e.target.files[0]);
+};
+
+// --- COLOR SELECTOR INTERACTION LOGIC ---
+const presets = document.querySelectorAll('.color-btn');
+presets.forEach(btn => {
+btn.onclick = (e) => {
+presets.forEach(p => p.classList.remove('active'));
+e.target.classList.add('active');
+
+targetR = parseInt(e.target.getAttribute('data-r'));
+targetG = parseInt(e.target.getAttribute('data-g'));
+targetB = parseInt(e.target.getAttribute('data-b'));
+
+// Sync hex input field visual state
+document.getElementById('customHex').value = "#" + 
+((1 << 24) + (targetR << 16) + (targetG << 8) + targetB).toString(16).slice(1);
+
+render();
+};
+});
+
+// Parse hex entry values safely (Handles values like #f00, #000000)
+document.getElementById('customHex').oninput = (e) => {
+let hex = e.target.value.replace('#', '');
+if(hex.length === 3) {
+hex = hex.split('').map(c => c + c).join('');
+}
+if(hex.length === 6) {
+const num = parseInt(hex, 16);
+targetR = (num >> 16) & 255;
+targetG = (num >> 8) & 255;
+targetB = num & 255;
+
+presets.forEach(p => p.classList.remove('active'));
+render();
+}
+};
+
+function getHeight(r,g,b){
+return (r+g+b)/3;
+}
+
+// Check if current block color is near our chosen background target
+function isBackgroundPixel(cell) {
+if (cell.a === 0) return true;
+return Math.abs(cell.r - targetR) < tolerance && 
+Math.abs(cell.g - targetG) < tolerance && 
+Math.abs(cell.b - targetB) < tolerance;
+}
+
+function build(){
+let temp = document.createElement("canvas");
+let tctx = temp.getContext("2d");
+let size = 120;
+
+temp.width = size;
+temp.height = size;
+tctx.drawImage(img,0,0,size,size);
+
+let data = tctx.getImageData(0,0,size,size).data;
+grid = [];
+
+for(let y=0;y<size;y++){
+grid[y] = [];
+for(let x=0;x<size;x++){
+let i = (y*size + x)*4;
+grid[y][x] = {
+h: getHeight(data[i], data[i+1], data[i+2]),
+r: data[i],
+g: data[i+1],
+b: data[i+2],
+a: data[i+3]
+};
+}
+}
+offsetX = canvas.width/2;
+offsetY = 180;
+}
+
+function iso(x,y,h){
+return {
+x:(x - y) * zoom + offsetX,
+y:(x + y) * zoom/2 - h * 0.4 + offsetY
+};
+}
+
+function render(){
+if(!grid.length) return;
+
+ctx.clearRect(0,0,canvas.width,canvas.height);
+
+// Draw selected background color
+ctx.fillStyle = `rgb(${targetR}, ${targetG}, ${targetB})`;
+ctx.fillRect(0,0,canvas.width,canvas.height);
+
+let size = grid.length;
+
+for(let y=0;y<size;y++){
+for(let x=0;x<size;x++){
+let cell = grid[y][x];
+
+if(isBackgroundPixel(cell)) continue;
+
+
+let h = cell.h;
+let color;
+
+// Adaptive rendering spectrum mapping 
+if(h < 40) color="#1e3a8a";       
+else if(h < 90) color="#2563eb";  
+else if(h < 130) color="#22c55e"; 
+else if(h < 180) color="#facc15"; 
+else if(h < 230) color="#374151"; 
+else color="#f3f4f6";
+
+let p = iso(x,y,h);
+
+if(p.x < -100 || p.x > canvas.width+100) continue;
+if(p.y < -100 || p.y > canvas.height+100) continue;
+
+ctx.fillStyle = color;
+ctx.fillRect(p.x,p.y,6,6);
+}
+}
+}
+
+document.getElementById("gen").onclick = ()=>{
+if(!img.src) return;
+build();
+render();
+};
+
+canvas.onmousedown = e=>{
+dragging = true;
+lastX = e.clientX;
+lastY = e.clientY;
+};
+canvas.onmouseup = ()=> dragging = false;
+canvas.onmousemove = e=>{
+if(!dragging) return;
+offsetX += e.clientX - lastX;
+offsetY += e.clientY - lastY;
+lastX = e.clientX;
+lastY = e.clientY;
+render();
+};
+
+// =====================
+// EXPORT (DYNAMIC BOUNDING BOX TRANSPARENT PNG)
+// =====================
+document.getElementById("dl").onclick = ()=>{
+if(!grid.length) return;
+
+let size = grid.length;
+let scale = 2; 
+let blockW = 10 * scale;
+let blockH = 6 * scale;
+
+let minX = Infinity, maxX = -Infinity;
+let minY = Infinity, maxY = -Infinity;
+let renderPoints = [];
+
+for(let y=0;y<size;y++){
+for(let x=0;x<size;x++){
+let cell = grid[y][x];
+
+if(isBackgroundPixel(cell)) continue;
+
+let h = cell.h;
+let color;
+
+if(h < 40) color="#1e3a8a";
+else if(h < 90) color="#2563eb";
+else if(h < 130) color="#22c55e";
+else if(h < 180) color="#facc15";
+else if(h < 230) color="#374151";
+else color="#f3f4f6";
+
+let px = (x - y) * blockW;
+let py = (x + y) * blockH / 2 - h * 0.25 * scale;
+
+if(px < minX) minX = px;
+if(px > maxX) maxX = px;
+if(py < minY) minY = py;
+if(py > maxY) maxY = py;
+
+renderPoints.push({x: px, y: py, color: color});
+}
+}
+
+if(renderPoints.length === 0) return;
+
+let padding = 10;
+let out = document.createElement("canvas");
+let octx = out.getContext("2d");
+
+out.width = (maxX - minX) + blockW + (padding * 2);
+out.height = (maxY - minY) + blockH + (padding * 2);
+octx.clearRect(0,0,out.width,out.height);
+octx.fillStyle = `rgb(${targetR}, ${targetG}, ${targetB})`;
+octx.fillRect(0, 0, out.width, out.height);
+for(let i=0; i<renderPoints.length; i++){
+let pt = renderPoints[i];
+let finalX = pt.x - minX + padding;
+let finalY = pt.y - minY + padding;
+octx.fillStyle = pt.color;
+octx.fillRect(finalX, finalY, blockW, blockH);
+}
+
+let a = document.createElement("a");
+a.download = "isometric-asset-cropped.png";
+a.href = out.toDataURL("image/png");
+a.click();
+};
+
+function renderLoop(){
+render();
+requestAnimationFrame(renderLoop);
+}
+renderLoop();
+
+</script>
+
+</body>
+</html>
